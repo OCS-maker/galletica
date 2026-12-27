@@ -1,0 +1,13 @@
+{
+  "name": "galletica-tools",
+  "private": true,
+  "description": "Regenerates the 3D product renders used on the site (three.js, rendered headless with Playwright, exported to WebP with sharp).",
+  "scripts": {
+    "render": "node render/run.cjs ../assets/img/3d 1"
+  },
+  "dependencies": {
+    "playwright": "^1.63.0",
+    "sharp": "^0.35.6",
+    "three": "0.171.0"
+  }
+}

@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Galletica render</title>
+<style>html,body{margin:0;background:#777}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/node_modules/three/build/three.module.js",
+  "three/addons/": "/node_modules/three/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<script type="module">
+  import { renderJob, jobNames } from './models.js';
+  window.renderJob = renderJob;
+  window.jobNames = jobNames;
+  window.ready = true;
+</script>
+</body>
+</html>
