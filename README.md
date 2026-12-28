@@ -1,22 +1,28 @@
 # Galletica · galletas a domicilio
 
-Sitio web de **Galletica** ([@galleti_ca](https://www.instagram.com/galleti_ca/)): menú interactivo, carrito y pedido por mensaje directo de Instagram.
+Sitio web de **Galletica** ([@galleti_ca](https://www.instagram.com/galleti_ca/)), galletas a domicilio desde Coapa, CDMX: menú interactivo, carrito, pedido por mensaje directo de Instagram y pago por transferencia.
 
 ## Qué hace
 
 - **Carrusel de sabores**: cada producto llena la pantalla con su color, con la palabra gigante detrás y migas flotando. Se mueve con las flechas, deslizando el dedo o con el teclado (← →).
 - **Menú interactivo**: la misma tarjeta del menú impreso, con botones `+` / `−` para armar el pedido. El total se actualiza al momento.
-- **Pedido por Instagram**: el pedido se guarda en el navegador. Al enviarlo, la web copia el mensaje (productos, total, nombre, dirección y referencias) y abre el chat de @galleti_ca para pegarlo y mandarlo. Si configuras un número, también aparece el botón de WhatsApp con el mensaje ya escrito.
+- **Pedido por Instagram**: el pedido se guarda en el navegador. El cliente elige su zona de envío, el día (martes a sábado) y la hora (9 am a 7 pm). Al enviarlo, la web copia el mensaje (productos, envío, total, entrega, nombre, dirección y referencias) y abre el chat de @galleti_ca para pegarlo y mandarlo. Si configuras un número, también aparece el botón de WhatsApp con el mensaje ya escrito.
+- **Pago por transferencia**: una tarjeta 3D con la CLABE, el banco y la titular. Se inclina con el cursor, gira al arrastrarla y se voltea con un toque. Tiene botón para copiar la CLABE y otro para mandar el comprobante por DM. Al enviar un pedido aparece otra vez, con el total a transferir.
+- **Envío y horario**: el costo de envío depende de la zona y se suma al total. El botón «Calcular con mi ubicación» mide la distancia en línea recta a Coapa y elige la zona; la ubicación no sale del navegador. Un indicador dice si está abierto ahora (hora de Ciudad de México). Los pedidos grandes solo se pueden agendar con días de anticipación.
 - **Referencias**: muestra reseñas de clientes cuando las agregas (ver abajo). Mientras no haya, invita a dejar una por DM.
 - **Pie de página**: el logo GCa hecho de migas que se apartan al pasar el cursor.
 
-## Cambiar precios, productos, WhatsApp o reseñas
+## Cambiar precios, pago, envío, horario, WhatsApp o reseñas
 
 Todo está en [`assets/js/data.js`](assets/js/data.js). Edita ese archivo y la web se actualiza sola:
 
 - `price`: precio de cada producto.
 - `name`, `desc`, `unit`: nombre, descripción y unidad (por ejemplo `50 g`).
-- `whatsapp`: código de país y número, solo dígitos (México: `'52155XXXXXXXX'`). Vacío = sin botón de WhatsApp.
+- `whatsapp`: código de país y número, solo dígitos (México: `'5255XXXXXXXX'`, es decir 52 y los 10 dígitos). Vacío = sin botón de WhatsApp.
+- `payment`: la CLABE (18 dígitos), el banco y la titular que salen en la tarjeta.
+- `delivery.zones`: las zonas de envío. `fee` es el costo extra (`0` = sin costo extra) y `maxKm` la distancia hasta donde aplica la zona. `lat` y `lng` marcan el punto de partida aproximado (Coapa); pon la ubicación exacta si quieres más precisión.
+- `schedule`: días de entrega (`0` = domingo … `6` = sábado), hora de apertura y cierre, cada cuántos minutos se ofrecen horas y cuánto margen dar a un pedido para el mismo día.
+- `largeOrder`: desde qué total (sin envío) un pedido cuenta como grande (`minTotal`) y cuántos días de anticipación necesita (`leadDays`).
 - `reviews`: reseñas reales de clientes, por ejemplo:
 
 ```js

@@ -55,6 +55,69 @@
   };
   Cart.load();
 
+  /* ============================================== pago, envío y horario */
+  const PAY = Object.assign({ clabe: '', bank: '', holder: '' }, D.payment);
+  const CLABE = String(PAY.clabe).replace(/\D/g, '');
+  const CLABE_FMT = CLABE.length === 18 ? CLABE.replace(/^(\d{3})(\d{3})(\d{4})(\d{4})(\d{4})$/, '$1 $2 $3 $4 $5') : CLABE.replace(/(\d{4})(?=\d)/g, '$1 ');
+  const DELIVERY = Object.assign({ origin: 'Coapa, CDMX', zones: [] }, D.delivery);
+  const ZONES = DELIVERY.zones || [];
+  const zoneById = (id) => ZONES.find((z) => z.id === id) || null;
+  const feeText = (z) => (z.fee ? '+' + money(z.fee) : 'Sin costo extra');
+  const SCH = Object.assign({ days: [2, 3, 4, 5, 6], open: '09:00', close: '19:00', stepMinutes: 30, sameDayNoticeMinutes: 60 }, D.schedule);
+  const LARGE = Object.assign({ minTotal: 500, leadDays: 3 }, D.largeOrder);
+  const isLarge = () => LARGE.minTotal > 0 && Cart.total() >= LARGE.minTotal;
+  const DOW = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+  const DOW_S = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+  const MON = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+  const pad = (n) => String(n).padStart(2, '0');
+  const toMin = (t) => { const [h, m] = String(t).split(':').map(Number); return (h || 0) * 60 + (m || 0); };
+  const hhmm = (m) => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+  const OPEN = toMin(SCH.open), CLOSE = toMin(SCH.close), STEP = Math.max(5, SCH.stepMinutes | 0);
+  const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+  function fmtTime(m, full) {
+    const h = Math.floor(m / 60) % 24, mm = m % 60, h12 = h % 12 || 12;
+    return `${mm || full ? `${h12}:${pad(mm)}` : h12} ${h < 12 ? 'am' : 'pm'}`;
+  }
+  const lasTime = (m) => `${Math.floor(m / 60) % 12 === 1 ? 'la' : 'las'} ${fmtTime(m)}`;
+  // "Ahora" en Ciudad de México, sea cual sea la zona horaria del visitante.
+  function nowMX() {
+    const d = new Date();
+    try {
+      const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Mexico_City', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' }).formatToParts(d).map((x) => [x.type, x.value]));
+      return { y: +p.year, mo: +p.month, d: +p.day, min: (+p.hour % 24) * 60 + +p.minute };
+    } catch (e) {
+      return { y: d.getFullYear(), mo: d.getMonth() + 1, d: d.getDate(), min: d.getHours() * 60 + d.getMinutes() };
+    }
+  }
+  // Fechas de calendario (sin hora), guardadas como medianoche UTC.
+  const civil = (y, mo, d) => new Date(Date.UTC(y, mo - 1, d));
+  const addDays = (dt, n) => new Date(dt.getTime() + n * 864e5);
+  const isoDate = (dt) => dt.toISOString().slice(0, 10);
+  const parseISO = (s) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || ''); return m ? civil(+m[1], +m[2], +m[3]) : null; };
+  const longDate = (dt) => `${DOW[dt.getUTCDay()]} ${dt.getUTCDate()} de ${MON[dt.getUTCMonth()]}`;
+  function daysText() {
+    const ds = [...SCH.days].sort((a, b) => a - b);
+    if (ds.length > 2 && ds.every((d, i) => !i || d === ds[i - 1] + 1)) return `${DOW[ds[0]]} a ${DOW[ds[ds.length - 1]]}`;
+    return ds.map((d) => DOW[d]).join(', ').replace(/, ([^,]*)$/, ' y $1');
+  }
+  const hoursText = () => `${fmtTime(OPEN)} a ${fmtTime(CLOSE)}`;
+  function openStatus() {
+    const n = nowMX(), dow = civil(n.y, n.mo, n.d).getUTCDay();
+    if (SCH.days.includes(dow) && n.min >= OPEN && n.min < CLOSE) return { open: true, text: `Abierto ahora · hasta ${lasTime(CLOSE)}` };
+    for (let i = 0; i < 8; i++) {
+      const d = (dow + i) % 7;
+      if (!SCH.days.includes(d) || (i === 0 && n.min >= OPEN)) continue;
+      const when = i === 0 ? 'hoy' : i === 1 ? 'mañana' : `el ${DOW[d]}`;
+      return { open: false, when, text: `Cerrado ahora · abrimos ${when} a ${lasTime(OPEN)}` };
+    }
+    return { open: false, when: '', text: 'Cerrado ahora' };
+  }
+  function kmBetween(a1, o1, a2, o2) {
+    const r = Math.PI / 180, dA = (a2 - a1) * r, dO = (o2 - o1) * r;
+    const h = Math.sin(dA / 2) ** 2 + Math.cos(a1 * r) * Math.cos(a2 * r) * Math.sin(dO / 2) ** 2;
+    return 12742 * Math.asin(Math.sqrt(h));
+  }
+
   const toastEl = $('#toast');
   let toastTimer;
   function toast(text, action) {
@@ -578,19 +641,255 @@
     }
   }
 
+  /* ========================================================== tarjeta 3D */
+  function cardMarkup() {
+    const edges = [-1.35, -0.9, -0.45, 0, 0.45, 0.9, 1.35].map((z) => `<i class="tcard__edge" style="--z:${z}px"></i>`).join('');
+    return `<div class="tcard">${edges}
+      <div class="tcard__face tcard__face--front">
+        <svg class="tcard__logo" viewBox="${vb0('sym-logo')}"><use href="#sym-logo"/></svg>
+        <svg class="tcard__brand" viewBox="${vb0('sym-wordmark')}"><use href="#sym-wordmark"/></svg>
+        <span class="tcard__tag">Transferencia</span>
+        <i class="tcard__chip"></i>
+        <div class="tcard__num"><small>CLABE interbancaria</small><b>${esc(CLABE_FMT)}</b></div>
+        <div class="tcard__row"><div><small>Titular</small><b>${esc(PAY.holder)}</b></div><div><small>Banco</small><b>${esc(PAY.bank)}</b></div></div>
+        <i class="tcard__holo"></i><i class="tcard__shine"></i>
+      </div>
+      <div class="tcard__face tcard__face--back">
+        <i class="tcard__stripe"></i>
+        <div class="tcard__sign"><svg viewBox="${vb0('sym-galleticas')}"><use href="#sym-galleticas"/></svg></div>
+        <svg class="tcard__ig" viewBox="0 0 24 24"><use href="#i-ig"/></svg>
+        <div class="tcard__back-text"><b>@${esc(D.instagram)}</b><span>Mándanos tu comprobante por DM<br>${esc(cap(daysText()))} · ${esc(hoursText())}</span></div>
+        <i class="tcard__shine"></i>
+      </div>
+    </div>`;
+  }
+
+  // Inclina con el cursor, gira al arrastrar (con inercia), voltea con un toque y flota en reposo.
+  function setupCard(scene) {
+    scene.innerHTML = cardMarkup();
+    const card = $('.tcard', scene);
+    const s = { ry: RM ? 0 : -200, v: 0, target: 0, rx: 0, oy: 0, hx: 0, hy: 0, hover: 0, hoverOn: false, drag: null, vis: false, raf: 0, last: 0, t0: performance.now() };
+    const set = (k, v) => card.style.setProperty(k, v);
+    function frame(now) {
+      const dt = Math.min(0.033, Math.max(0.001, (now - s.last) / 1000)); s.last = now;
+      const t = (now - s.t0) / 1000;
+      if (!s.drag) {
+        if (RM) { s.ry = s.target; s.v = 0; } else { s.v += (150 * (s.target - s.ry) - 17 * s.v) * dt; s.ry += s.v * dt; }
+      }
+      s.hover += ((s.hoverOn ? 1 : 0) - s.hover) * Math.min(1, dt * 6);
+      const idle = RM ? 0 : 1 - s.hover;
+      const k = Math.min(1, dt * 8);
+      s.rx += (s.hover * -s.hy * 14 + idle * (Math.sin(t * 0.9) * 4 - 3) - s.rx) * k;
+      s.oy += (s.hover * s.hx * 18 + idle * Math.sin(t * 0.55) * 9 - s.oy) * k;
+      const ry = s.ry + s.oy;
+      let rel = ((ry % 360) + 540) % 360 - 180; // −180…180 respecto al frente
+      if (rel > 90) rel -= 180; else if (rel < -90) rel += 180; // respecto a la cara visible
+      set('--rx', s.rx.toFixed(2) + 'deg');
+      set('--ry', ry.toFixed(2) + 'deg');
+      set('--fy', (idle * Math.sin(t * 1.2) * 6).toFixed(2) + 'px');
+      set('--gx', (50 - rel * 1.6).toFixed(1) + '%');
+      set('--gy', (38 + s.rx * 3).toFixed(1) + '%');
+      set('--hx', (50 + rel * 1.3).toFixed(1) + '%');
+      set('--hy', (50 + s.rx * 2.4).toFixed(1) + '%');
+      const moving = Math.abs(s.v) > 0.3 || Math.abs(s.target - s.ry) > 0.3 || Math.abs(s.hover - (s.hoverOn ? 1 : 0)) > 0.01 || !!s.drag;
+      s.raf = (s.vis && !RM) || moving ? requestAnimationFrame(frame) : 0;
+    }
+    const kick = () => { if (!s.raf) { s.last = performance.now(); s.raf = requestAnimationFrame(frame); } };
+    const api = {
+      flip() { s.target = Math.round(s.target / 180) * 180 + 180; kick(); },
+      spin() { if (!RM) { s.ry = s.target - 200; s.v = 0; } kick(); },
+    };
+    scene.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      const now = performance.now();
+      s.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, ry: s.ry, lx: e.clientX, lt: now, vel: 0, moved: false };
+    });
+    scene.addEventListener('pointermove', (e) => {
+      if (FINE && !RM && e.pointerType === 'mouse') {
+        const r = scene.getBoundingClientRect();
+        s.hx = clamp(((e.clientX - r.left) / r.width) * 2 - 1, -1, 1);
+        s.hy = clamp(((e.clientY - r.top) / r.height) * 2 - 1, -1, 1);
+        s.hoverOn = true; kick();
+      }
+      const d = s.drag; if (!d || d.id !== e.pointerId) return;
+      const dx = e.clientX - d.x, dy = e.clientY - d.y;
+      if (!d.moved) {
+        if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+        if (Math.abs(dy) > Math.abs(dx)) { s.drag = null; return; } // vertical: deja que la página haga scroll
+        d.moved = true; d.x = e.clientX; d.ry = s.ry;
+        try { scene.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+        scene.classList.add('is-drag');
+      }
+      const now = performance.now();
+      d.vel = lerp(d.vel, (e.clientX - d.lx) / Math.max(1, now - d.lt), 0.5);
+      d.lx = e.clientX; d.lt = now;
+      s.ry = d.ry + (e.clientX - d.x) * 0.5; s.v = 0;
+      kick();
+    });
+    const end = (e) => {
+      const d = s.drag; if (!d || d.id !== e.pointerId) return;
+      s.drag = null; scene.classList.remove('is-drag');
+      if (!d.moved) { if (e.type === 'pointerup') api.flip(); return; }
+      const fling = clamp(d.vel * 500, -1400, 1400); // grados por segundo
+      s.target = Math.round((s.ry + fling * 0.16) / 180) * 180;
+      s.v = fling;
+      kick();
+    };
+    scene.addEventListener('pointerup', end);
+    scene.addEventListener('pointercancel', end);
+    scene.addEventListener('pointerleave', () => { s.hoverOn = false; kick(); });
+    scene.addEventListener('dragstart', (e) => e.preventDefault());
+    // Empieza de espaldas y gira al entrar en pantalla.
+    set('--ry', s.ry + 'deg');
+    new IntersectionObserver(([en]) => { s.vis = en.isIntersecting; if (s.vis) kick(); }).observe(scene);
+    return api;
+  }
+
+  const cards = {};
+  function setupPay() {
+    $$('[data-pay="clabe-fmt"]').forEach((e) => { e.textContent = CLABE_FMT; });
+    $$('[data-pay="bank"]').forEach((e) => { e.textContent = PAY.bank; });
+    $$('[data-pay="holder"]').forEach((e) => { e.textContent = PAY.holder; });
+    $$('[data-origin]').forEach((e) => { e.textContent = DELIVERY.origin; });
+    $$('[data-fee-list]').forEach((e) => { e.innerHTML = ZONES.map((z) => `<li><span>${esc(z.label)}</span><b>${feeText(z)}</b></li>`).join(''); });
+    $$('[data-schedule-days]').forEach((e) => { e.textContent = daysText(); });
+    $$('[data-schedule-hours]').forEach((e) => { e.textContent = hoursText(); });
+    $$('[data-schedule-text]').forEach((e) => { e.textContent = `${cap(daysText())} · ${hoursText()}`; });
+    $$('[data-schedule-sentence]').forEach((e) => { e.textContent = `Entregamos de ${daysText()}, de ${hoursText()}.`; });
+    $$('[data-lead-days]').forEach((e) => { e.textContent = LARGE.leadDays; });
+    const week = () => {
+      const n = nowMX(), today = civil(n.y, n.mo, n.d).getUTCDay();
+      $$('[data-week]').forEach((e) => { e.innerHTML = [1, 2, 3, 4, 5, 6, 0].map((d) => `<li class="${SCH.days.includes(d) ? 'is-on' : ''}${d === today ? ' is-today' : ''}">${DOW_S[d].slice(0, 2)}</li>`).join(''); });
+    };
+    $$('[data-large-text]').forEach((e) => {
+      e.textContent = LARGE.minTotal > 0 ? `Si tu pedido es de ${money(LARGE.minTotal)} o más, pídelo con mínimo ${LARGE.leadDays} días de anticipación.` : `Pídelos con mínimo ${LARGE.leadDays} días de anticipación.`;
+    });
+    const status = () => {
+      const st = openStatus();
+      $$('[data-open-status]').forEach((e) => { e.textContent = st.text; e.classList.toggle('is-closed', !st.open); e.hidden = false; });
+      const note = $('.drawer__note');
+      if (note) note.textContent = st.open ? 'Te confirmamos disponibilidad y entrega por mensaje.' : `Estamos fuera de horario: te respondemos ${st.when ? st.when + ' ' : ''}desde ${lasTime(OPEN)}.`;
+    };
+    week(); status();
+    setInterval(() => { week(); status(); }, 60000);
+
+    const main = $('.pay [data-tcard]'), mini = $('#viewSent [data-tcard]');
+    if (main) cards.main = setupCard(main);
+    if (mini) cards.mini = setupCard(mini);
+    const flipBtn = $('[data-flip]');
+    if (flipBtn && cards.main) flipBtn.addEventListener('click', () => cards.main.flip());
+
+    document.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-copy-clabe]'); if (!b) return;
+      copyText(CLABE);
+      toast(`CLABE copiada: ${CLABE_FMT}`);
+      if (!b.dataset.html) { b.dataset.html = b.innerHTML; b.style.minWidth = b.offsetWidth + 'px'; }
+      b.innerHTML = '<svg aria-hidden="true"><use href="#i-check"/></svg> ¡Copiada!';
+      clearTimeout(b._t);
+      b._t = setTimeout(() => { b.innerHTML = b.dataset.html; b.style.minWidth = ''; delete b.dataset.html; }, 2000);
+    });
+  }
+
   /* =============================================================== drawer */
   const drawer = $('#drawer');
   const panel = $('.drawer__panel', drawer);
   const form = $('#orderForm');
   let lastFocus = null;
   const FKEY = 'gca-form-v1';
-  try { const saved = JSON.parse(localStorage.getItem(FKEY) || '{}'); for (const k in saved) if (form.elements[k]) form.elements[k].value = saved[k]; } catch (e) { /* ignore */ }
-  form.addEventListener('input', (e) => {
-    const f = e.target.closest('.field'); if (f) f.classList.remove('is-error');
-    const data = {}; for (const el of form.elements) if (el.name) data[el.name] = el.value;
-    try { localStorage.setItem(FKEY, JSON.stringify(data)); } catch (err) { /* ignore */ }
-  });
+  const dayList = $('#dayList'), timeSel = $('#timeSelect');
+  $('#zoneList').innerHTML = ZONES.map((z) => `<label class="zone"><input type="radio" name="zone" value="${esc(z.id)}"><span class="zone__box"><b>${esc(z.label)}</b><small>${feeText(z)}</small></span></label>`).join('');
+  const zoneVal = () => { const c = $('input[name="zone"]:checked', form); return c ? c.value : ''; };
+  const setZone = (id) => { const r = $$('input[name="zone"]', form).find((x) => x.value === id); if (r) r.checked = true; };
+  let pendingTime = '';
+  try {
+    const saved = JSON.parse(localStorage.getItem(FKEY) || '{}');
+    ['name', 'address', 'refs', 'notes', 'date'].forEach((k) => { if (typeof saved[k] === 'string' && form.elements[k]) form.elements[k].value = saved[k]; });
+    if (saved.zone) setZone(saved.zone);
+    pendingTime = typeof saved.time === 'string' ? saved.time : '';
+  } catch (e) { /* ignore */ }
+  function saveForm() {
+    try { localStorage.setItem(FKEY, JSON.stringify(Object.fromEntries(new FormData(form)))); } catch (e) { /* ignore */ }
+  }
+  const clearError = (el) => { const f = el && el.closest('.field'); if (f) f.classList.remove('is-error'); };
+  form.addEventListener('input', (e) => { clearError(e.target); saveForm(); });
+  form.addEventListener('change', (e) => { clearError(e.target); if (e.target.name === 'zone') syncOrder(); saveForm(); });
   form.addEventListener('submit', (e) => e.preventDefault());
+
+  // Horas de entrega de un día (hoy solo las que aún dan tiempo).
+  function slotsFor(dt) {
+    const n = nowMX(), today = isoDate(dt) === isoDate(civil(n.y, n.mo, n.d)), out = [];
+    for (let m = OPEN; m <= CLOSE; m += STEP) if (!today || m >= n.min + (SCH.sameDayNoticeMinutes | 0)) out.push(m);
+    return out;
+  }
+  // Próximos días de entrega (martes a sábado por defecto).
+  function deliveryDays() {
+    const n = nowMX(), today = civil(n.y, n.mo, n.d), out = [];
+    for (let i = 0; out.length < 12 && i < 60; i++) {
+      const dt = addDays(today, i);
+      if (!SCH.days.includes(dt.getUTCDay()) || (i === 0 && !slotsFor(dt).length)) continue;
+      out.push({ dt, i });
+    }
+    return out;
+  }
+  function renderDays() {
+    const input = form.elements.date, min = isLarge() ? LARGE.leadDays : 0;
+    const days = deliveryDays().map((d) => ({ ...d, iso: isoDate(d.dt), ok: d.i >= min }));
+    if (input.value && !days.some((d) => d.ok && d.iso === input.value)) input.value = '';
+    dayList.innerHTML = days.map((d) => {
+      const top = d.i === 0 ? 'Hoy' : d.i === 1 ? 'Mañana' : DOW_S[d.dt.getUTCDay()];
+      return `<button type="button" class="day" data-date="${d.iso}" aria-pressed="${d.iso === input.value}"${d.ok ? '' : ' disabled'} aria-label="${cap(longDate(d.dt))}${d.ok ? '' : ', no disponible para pedidos grandes'}"><small>${top}</small><b>${d.dt.getUTCDate()}</b><small>${MON[d.dt.getUTCMonth()].slice(0, 3)}</small></button>`;
+    }).join('');
+    const notice = $('#largeNotice');
+    notice.hidden = !min;
+    if (min) notice.textContent = `Tu pedido es de ${money(LARGE.minTotal)} o más, así que es un pedido grande: elige una fecha con mínimo ${LARGE.leadDays} días de anticipación.`;
+    renderTimes();
+  }
+  function renderTimes() {
+    const date = parseISO(form.elements.date.value), want = timeSel.value || pendingTime;
+    if (!date) { timeSel.innerHTML = '<option value="">Primero elige el día</option>'; timeSel.disabled = true; return; }
+    const slots = slotsFor(date).map(hhmm);
+    timeSel.innerHTML = '<option value="">Elige una hora</option>' + slots.map((v) => `<option value="${v}">${fmtTime(toMin(v), true)}</option>`).join('');
+    timeSel.disabled = false;
+    if (want && slots.includes(want)) timeSel.value = want;
+    pendingTime = '';
+  }
+  dayList.addEventListener('click', (e) => {
+    const b = e.target.closest('.day'); if (!b || b.disabled) return;
+    form.elements.date.value = b.dataset.date;
+    $$('.day', dayList).forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    clearError(b);
+    renderTimes();
+    saveForm();
+  });
+  let wasLarge = isLarge();
+  function syncOrder() {
+    const z = zoneById(zoneVal()), fee = z ? z.fee : 0, el = $('#shipFee');
+    el.textContent = z ? (z.fee ? money(z.fee) : 'Sin costo extra') : 'Elige tu zona';
+    el.classList.toggle('is-pending', !z);
+    $('#grandTotal').textContent = money(Cart.total() + fee);
+    if (isLarge() !== wasLarge) { wasLarge = !wasLarge; renderDays(); saveForm(); }
+  }
+  const grandTotal = () => { const z = zoneById(zoneVal()); return Cart.total() + (z ? z.fee : 0); };
+
+  // "Calcular con mi ubicación": distancia en línea recta a Coapa, solo en el navegador.
+  const geoBtn = $('#geoBtn'), geoOut = $('#geoOut');
+  if (geoBtn && navigator.geolocation && Number.isFinite(+DELIVERY.lat) && Number.isFinite(+DELIVERY.lng) && ZONES.length > 1) {
+    geoBtn.hidden = false;
+    geoBtn.addEventListener('click', () => {
+      geoBtn.setAttribute('aria-busy', 'true');
+      geoOut.hidden = false; geoOut.textContent = 'Buscando tu ubicación…';
+      navigator.geolocation.getCurrentPosition((pos) => {
+        geoBtn.removeAttribute('aria-busy');
+        const km = kmBetween(+DELIVERY.lat, +DELIVERY.lng, pos.coords.latitude, pos.coords.longitude);
+        const z = ZONES.find((x) => Number.isFinite(x.maxKm) && km < x.maxKm) || ZONES[ZONES.length - 1];
+        setZone(z.id); clearError(geoBtn); syncOrder(); saveForm();
+        geoOut.innerHTML = `Estás a unos <b>${km.toLocaleString('es-MX', { maximumFractionDigits: 1 })} km</b> de ${esc(DELIVERY.origin.split(',')[0])} en línea recta. Elegimos tu zona; cámbiala si la entrega es en otro lugar.`;
+      }, () => {
+        geoBtn.removeAttribute('aria-busy');
+        geoOut.textContent = 'No pudimos ver tu ubicación. Elige tu zona y te la confirmamos por mensaje.';
+      }, { enableHighAccuracy: false, timeout: 12000, maximumAge: 600000 });
+    });
+  }
 
   function drawEdge() {
     const svg = $('#drawerEdge'), path = $('path', svg);
@@ -631,6 +930,8 @@
     lastFocus = document.activeElement;
     showView('cart');
     renderLines();
+    renderDays();
+    syncOrder();
     drawer.classList.add('is-open');
     drawer.setAttribute('aria-hidden', 'false');
     requestAnimationFrame(drawEdge);
@@ -656,7 +957,7 @@
   addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { if (drawer.classList.contains('is-open')) closeDrawer(); if (mmenu.classList.contains('is-open')) toggleMenu(false); }
     if (e.key === 'Tab' && drawer.classList.contains('is-open')) {
-      const f = $$('button:not([disabled]), a[href], input, textarea', panel).filter((el) => el.offsetParent !== null);
+      const f = $$('button:not([disabled]), a[href], input:not([type="hidden"]), select:not([disabled]), textarea, summary', panel).filter((el) => el.offsetParent !== null);
       if (!f.length) return;
       if (e.shiftKey && document.activeElement === f[0]) { e.preventDefault(); f[f.length - 1].focus(); }
       else if (!e.shiftKey && document.activeElement === f[f.length - 1]) { e.preventDefault(); f[0].focus(); }
@@ -664,22 +965,33 @@
   });
 
   function buildMessage() {
-    const v = (n) => (form.elements[n] ? form.elements[n].value.trim() : '');
+    const v = (n) => (form.elements[n] ? String(form.elements[n].value).trim() : '');
+    const z = zoneById(zoneVal()), date = parseISO(v('date')), time = timeSel.disabled ? '' : v('time');
     const lines = Cart.lines().map((l) => `• ${l.qty} × ${l.p.name}${l.p.unit ? ` (${l.p.unit})` : ''} — ${money(l.sub)}`);
-    let m = `¡Hola Galletica! Quiero hacer un pedido:\n\n${lines.join('\n')}\n\nTotal: ${money(Cart.total())}`;
-    const extra = [['Nombre', v('name')], ['Dirección', v('address')], ['Referencias', v('refs')], ['Para cuándo', v('when')], ['Notas', v('notes')]].filter((x) => x[1]);
+    let m = `¡Hola Galletica! Quiero hacer un pedido:\n\n${lines.join('\n')}\n\nProductos: ${money(Cart.total())}`;
+    if (z) m += `\nEnvío (${z.short || z.label}): ${z.fee ? money(z.fee) : 'sin costo extra'}`;
+    m += `\nTotal: ${money(grandTotal())}`;
+    const when = date ? cap(longDate(date)) + (time ? `, ${fmtTime(toMin(time), true)}` : '') : '';
+    const extra = [['Entrega', when], ['Nombre', v('name')], ['Dirección', v('address')], ['Referencias', v('refs')], ['Notas', v('notes')]].filter((x) => x[1]);
     if (extra.length) m += '\n\n' + extra.map(([k, val]) => `${k}: ${val}`).join('\n');
+    m += '\n\nPago: por transferencia. Te mando el comprobante por aquí.';
     return m;
   }
   function validate() {
+    const checks = [
+      ['name', () => form.elements.name.value.trim(), () => form.elements.name],
+      ['address', () => form.elements.address.value.trim(), () => form.elements.address],
+      ['zone', zoneVal, () => $('input[name="zone"]', form)],
+      ['date', () => form.elements.date.value, () => $('.day:not(:disabled)', dayList)],
+      ['time', () => !timeSel.disabled && timeSel.value, () => timeSel],
+    ];
     let first = null;
-    for (const n of ['name', 'address']) {
-      const el = form.elements[n], f = el.closest('.field');
-      const bad = !el.value.trim();
-      f.classList.toggle('is-error', bad);
-      if (bad && !first) first = el;
+    for (const [n, ok, target] of checks) {
+      const bad = !ok();
+      $(`[data-field="${n}"]`, form).classList.toggle('is-error', bad);
+      if (bad && !first) first = target();
     }
-    if (first) { first.focus(); first.scrollIntoView({ block: 'center', behavior: RM ? 'auto' : 'smooth' }); return false; }
+    if (first) { first.focus({ preventScroll: true }); first.scrollIntoView({ block: 'center', behavior: RM ? 'auto' : 'smooth' }); return false; }
     return true;
   }
   function copyText(text) {
@@ -700,8 +1012,10 @@
     copyText(msg);
     window.open(IG_DM, '_blank', 'noopener');
     $('#sentMsg').textContent = msg;
+    $('#sentTotal').textContent = money(grandTotal());
     showView('sent');
     $('#drawerBody').scrollTop = 0;
+    if (cards.mini) cards.mini.spin();
   });
   $('#sendWa').addEventListener('click', (e) => {
     if (!Cart.count() || !validate()) { e.preventDefault(); return; }
@@ -810,7 +1124,7 @@
     const io = new IntersectionObserver((ens) => {
       ens.forEach((en) => { const a = map.get('#' + en.target.id); if (a) a.classList.toggle('is-active', en.isIntersecting); });
     }, { rootMargin: '-45% 0px -50% 0px' });
-    ['menu', 'como-pedir', 'referencias'].forEach((id) => { const s = document.getElementById(id); if (s) io.observe(s); });
+    ['menu', 'como-pedir', 'pago', 'referencias'].forEach((id) => { const s = document.getElementById(id); if (s) io.observe(s); });
   }
 
   function setupReveal() {
@@ -882,11 +1196,14 @@
   setupCardShape();
   setupPhone();
   setupReviews();
+  setupPay();
+  renderDays();
+  syncOrder();
   setupNav();
   setupReveal();
   setupLenis();
   syncTotals();
-  Cart.on((id) => { syncMenu(id); syncTotals(); if (drawer.classList.contains('is-open') && !drawer.classList.contains('is-sent')) renderLines(); });
+  Cart.on((id) => { syncMenu(id); syncTotals(); syncOrder(); if (drawer.classList.contains('is-open') && !drawer.classList.contains('is-sent')) renderLines(); });
   runLoader();
   window.__gcaReady = true;
 })();
